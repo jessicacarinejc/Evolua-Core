@@ -45,14 +45,37 @@ function runFfmpeg(input, output, item) {
 }
 
 async function download(url, target) {
-  const response = await fetch(url, {
-    redirect: 'follow',
-    headers: { 'user-agent': 'Evolua-Core-Homologation-Build/1.0 (exercise media preparation)' },
-  });
-  if (!response.ok) throw new Error(`Falha ao baixar mídia (${response.status}) ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length < 1024) throw new Error(`Mídia muito pequena/possivelmente inválida: ${url}`);
-  await writeFile(target, bytes);
+  const attempts = 5;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let response;
+    try {
+      response = await fetch(url, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(120000),
+        headers: { 'user-agent': 'Evolua-Core-Homologation-Build/1.1 (https://github.com/jessicacarinejc/Evolua-Core)' },
+      });
+      if (response.ok) {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length < 1024) throw new Error(`Mídia muito pequena/possivelmente inválida: ${url}`);
+        await writeFile(target, bytes);
+        return;
+      }
+    } catch (error) {
+      if (attempt === attempts) throw error;
+    }
+    if (response && !response.ok && ![408, 429, 500, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel();
+      throw new Error(`Falha ao baixar mídia (${response.status}) ${url}`);
+    }
+    if (attempt === attempts) throw new Error(`Falha ao baixar mídia (${response?.status ?? 'rede'}) ${url}`);
+    const retryAfter = response?.headers.get('retry-after');
+    const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : retryAfter ? Date.parse(retryAfter) - Date.now() : 0;
+    if (response && !response.ok) await response.body?.cancel();
+    const delay = Math.max(15000 * 2 ** (attempt - 1), Number.isFinite(seconds) ? seconds : 0);
+    if (delay > 600000) throw new Error(`Servidor solicitou espera superior a 10 minutos: ${url}`);
+    console.warn(`[exercise-media] tentativa ${attempt} falhou (${response?.status ?? 'rede'}); aguardando ${delay} ms.`);
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
 }
 
 const generatedEntries = [];
